@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest an optimization or an improvement to an existing one.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Which workload is slow or wasteful? Describe the measurable cost, not just the idea.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should Oldium do about it, and why is it safe for rendering correctness and multiplayer behavior?
+    validations:
+      required: true
