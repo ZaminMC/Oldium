@@ -1,0 +1,16 @@
+[
+{
+  "modid": "oldium",
+  "name": "Oldium",
+  "description": "A client-side performance optimization mod for Minecraft 1.8.9.",
+  "version": "${version}",
+  "mcversion": "${mcversion}",
+  "url": "https://github.com/ZaminMC/Oldium",
+  "updateUrl": "",
+  "authorList": ["Abasing"],
+  "credits": "",
+  "logoFile": "",
+  "screenshots": [],
+  "dependencies": []
+}
+]
