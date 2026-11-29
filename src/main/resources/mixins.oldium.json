@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.7",
+  "package": "net.zaminmc.oldium.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "refmap": "mixins.oldium.refmap.json",
+  "mixins": [],
+  "client": [
+    "MinecraftMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

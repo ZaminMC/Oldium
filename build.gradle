@@ -9,19 +9,50 @@ buildscript {
 }
 apply plugin: 'net.minecraftforge.gradle.forge'
 
+repositories {
+    maven { url = "https://repo.spongepowered.org/repository/maven-public/" }
+}
+
 version = "0.1.0"
 group = "net.zaminmc"
 archivesBaseName = "oldium"
 
+def mappingsChannel = 'stable'
+def mappingsVersion = '22'
+
 sourceCompatibility = targetCompatibility = '1.8'
 compileJava {
     sourceCompatibility = targetCompatibility = '1.8'
+    def mcpSrg = new File(gradle.gradleUserHomeDir,
+            "caches/minecraft/de/oceanlabs/mcp/mcp_${mappingsChannel}/${mappingsVersion}/srgs/mcp-srg.srg")
+    options.compilerArgs += [
+        '-AreobfSrgFile=' + mcpSrg.absolutePath,
+        '-AoutRefMapFile=' + new File(sourceSets.main.output.resourcesDir, 'mixins.oldium.refmap.json').absolutePath,
+        '-AoutSrgFile=' + new File(sourceSets.main.output.resourcesDir, 'mixins.oldium.srg').absolutePath
+    ]
 }
 
 minecraft {
     version = "1.8.9-11.15.1.2318-1.8.9"
     runDir = "run"
-    mappings = "stable_22"
+    mappings = "${mappingsChannel}_${mappingsVersion}"
+    coreMod = "net.zaminmc.oldium.launch.OldiumCore"
+}
+
+dependencies {
+    compile('org.spongepowered:mixin:0.7.11-SNAPSHOT') {
+        exclude module: 'launchwrapper'
+    }
+}
+
+jar {
+    manifest {
+        attributes 'FMLCorePluginContainsFMLMod': true
+    }
+}
+
+tasks.withType(JavaExec) {
+    jvmArgs '-Dfml.coreMods.load=net.zaminmc.oldium.launch.OldiumCore'
 }
 
 processResources {
