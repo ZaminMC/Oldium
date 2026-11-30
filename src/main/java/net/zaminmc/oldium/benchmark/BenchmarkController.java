@@ -1,15 +1,20 @@
 package net.zaminmc.oldium.benchmark;
 
+import net.minecraft.block.BlockChest;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.init.Blocks;
 import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.WorldSettings.GameType;
 import net.minecraft.world.WorldType;
+import net.zaminmc.oldium.culling.TileEntityOcclusion;
 import org.lwjgl.opengl.GL11;
 
 import java.io.BufferedWriter;
@@ -62,6 +67,7 @@ public final class BenchmarkController {
 
     private long phaseEnd;
     private Minecraft mc;
+    private boolean chestPlaced;
 
     // Per-frame timing, written from the tick and render hooks on the client
     // thread. Rebuild statistics arrive from the chunk compiler worker threads.
@@ -112,8 +118,11 @@ public final class BenchmarkController {
                 configureServer(mc);
                 phase = Phase.SETTLE;
                 phaseEnd = System.currentTimeMillis() + settleMs;
-            } else if (phase == Phase.SETTLE && System.currentTimeMillis() >= phaseEnd) {
-                beginMeasure();
+            } else if (phase == Phase.SETTLE) {
+                chestPlaced = placeBenchTileEntities(mc.getIntegratedServer()) || chestPlaced;
+                if (System.currentTimeMillis() >= phaseEnd) {
+                    beginMeasure();
+                }
             } else if (phase == Phase.MEASURE && measureComplete()) {
                 report();
             }
@@ -186,6 +195,23 @@ public final class BenchmarkController {
             world.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
             world.setWorldTime(6000L);
         }
+    }
+
+    private boolean placeBenchTileEntities(IntegratedServer server) {
+        // The scenario needs a tile entity in open terrain so the render loop
+        // exercises the culling path; the report asserts it stays visible.
+        // Server chunks may not be loaded when the world first appears, so
+        // this retries until the block is really placed.
+        if (server == null || server.worldServers.length == 0) {
+            return false;
+        }
+        WorldServer world = server.worldServers[0];
+        // The pinned camera sits 35 blocks above the ground looking down at
+        // 25 degrees; the visible ground band starts ~20 blocks south, so the
+        // chest goes into that band to guarantee a tile entity in view.
+        BlockPos anchor = new BlockPos(0, world.getSpawnPoint().getY() + 1, 27);
+        return world.setBlockState(anchor, Blocks.chest.getDefaultState()
+                .withProperty(BlockChest.FACING, EnumFacing.SOUTH), 3);
     }
 
     private void pinPlayer(EntityPlayerSP player) {
@@ -308,6 +334,10 @@ public final class BenchmarkController {
                 .append(String.format("%.3f", windowRebuildNanos / 1000000.0D)).append(",\n");
         json.append("    \"max_ms\": ")
                 .append(String.format("%.3f", rebuildMaxNanos.get() / 1000000.0D)).append("\n");
+        json.append("  },\n");
+        json.append("  \"tile_entities\": {\n");
+        json.append("    \"rendered\": ").append(TileEntityOcclusion.getRenderedCount()).append(",\n");
+        json.append("    \"culled\": ").append(TileEntityOcclusion.getCulledCount()).append("\n");
         json.append("  },\n");
         json.append("  \"gc\": ").append(gcDeltaJson()).append(",\n");
         json.append("  \"allocation\": {\n");
