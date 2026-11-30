@@ -1,0 +1,55 @@
+{
+  "scenario": "superflat-static-spectator",
+  "timestamp": "2026-11-30T00:12:23.601Z",
+  "config": {
+    "settle_ms": 20000,
+    "measure_frames": 600,
+    "measure_seconds": 20,
+    "render_distance": 12
+  },
+  "env": {
+    "java": "1.8.0_514",
+    "os": "Linux",
+    "arch": "amd64",
+    "cores": 2,
+    "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)"
+  },
+  "frames": 602,
+  "duration_s": 6.153,
+  "fps_avg": 97.83,
+  "fps_1pct_low": 35.77,
+  "frame_ms": {
+    "p50": 8.443,
+    "p99": 27.069,
+    "max": 30.139
+  },
+  "work_ms": {
+    "p50": 2.082,
+    "p99": 15.843
+  },
+  "phase_ms_avg": {
+    "tick": 0.005,
+    "render": 2.293
+  },
+  "chunk_rebuilds": {
+    "window": 0,
+    "total_ms": 0.000,
+    "max_ms": 0.000
+  },
+  "gc": {
+    "PS Scavenge": {
+      "count": 36,
+      "ms": 810
+    },
+    "PS MarkSweep": {
+      "count": 8,
+      "ms": 1947
+    },
+    "window_count": 1,
+    "window_ms": 8
+  },
+  "allocation": {
+    "client_thread_mb": 82.3
+  },
+  "heap_used_mb": 277.5
+}
