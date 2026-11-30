@@ -9,6 +9,9 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.renderer.chunk.RenderChunk;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.item.EntityArmorStand;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
@@ -19,6 +22,7 @@ import net.minecraft.world.WorldServer;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.WorldSettings.GameType;
 import net.minecraft.world.WorldType;
+import net.zaminmc.oldium.culling.EntityOcclusion;
 import net.zaminmc.oldium.culling.TileEntityOcclusion;
 import org.lwjgl.opengl.GL11;
 
@@ -56,6 +60,16 @@ public final class BenchmarkController {
     private static final float SPAWN_YAW = 0.0F;
     private static final float SPAWN_PITCH = 25.0F;
 
+    // The bench entity floats inside the shared empty chunk (0, 0) - the
+    // only chunk that exists client-side in this scenario - in the band the
+    // pinned camera still sees.
+    private static final double STAND_X = 12.5D;
+    private static final double STAND_Y = 30.0D;
+    private static final double STAND_Z = 12.5D;
+    private static final int STAND_XI = 12;
+    private static final int STAND_YI = 30;
+    private static final int STAND_ZI = 12;
+
     private static final BenchmarkController INSTANCE = new BenchmarkController();
 
     public static BenchmarkController get() {
@@ -72,9 +86,11 @@ public final class BenchmarkController {
     private final int measureSeconds = Integer.getInteger("oldium.bench.seconds", 20);
 
     private long phaseEnd;
+    private long settleHardDeadline;
     private Minecraft mc;
     private boolean chestPlaced;
     private BlockPos chestAnchor;
+    private boolean standPlaced;
 
     // Per-frame timing, written from the tick and render hooks on the client
     // thread. Rebuild statistics arrive from the chunk compiler worker threads.
@@ -98,6 +114,8 @@ public final class BenchmarkController {
     private long measureStartNanos;
     private long occlusionSnapshotRendered;
     private long occlusionSnapshotCulled;
+    private long occlusionSnapshotEntityRendered;
+    private long occlusionSnapshotEntityCulled;
     private long gcCountsSnapshot;
     private long gcMillisSnapshot;
     private long clientThreadAllocSnapshot;
@@ -127,10 +145,22 @@ public final class BenchmarkController {
                 configureServer(mc);
                 phase = Phase.SETTLE;
                 phaseEnd = System.currentTimeMillis() + settleMs;
+                settleHardDeadline = phaseEnd + 15000L;
             } else if (phase == Phase.SETTLE) {
                 chestPlaced = placeBenchTileEntities(mc.getIntegratedServer()) || chestPlaced;
-                if (System.currentTimeMillis() >= phaseEnd) {
+                standPlaced = placeBenchEntity() || standPlaced;
+                long now = System.currentTimeMillis();
+                if (now >= settleHardDeadline) {
                     beginMeasure();
+                } else if (now >= phaseEnd) {
+                    if (chestPlaced && standPlaced) {
+                        beginMeasure();
+                    } else {
+                        // Chunk streaming is still filling in the scenario
+                        // pieces; give it a bounded extension before the
+                        // measure window starts.
+                        phaseEnd = now + 2000L;
+                    }
                 }
             } else if (phase == Phase.MEASURE && measureComplete()) {
                 beginOcclusionCheck();
@@ -207,6 +237,15 @@ public final class BenchmarkController {
             world.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
             world.setWorldTime(6000L);
         }
+        // The client-side pin does not reach the server player, who stays at
+        // the world spawn. Chunk streaming and entity tracking follow the
+        // server player, so the server player is moved to the pinned camera
+        // position once; after this the scenario anchors are within range.
+        java.util.List<EntityPlayerMP> players = server
+                .getConfigurationManager().getPlayerList();
+        if (!players.isEmpty()) {
+            players.get(0).setPositionAndUpdate(SPAWN_X, SPAWN_Y, SPAWN_Z);
+        }
     }
 
     private boolean placeBenchTileEntities(IntegratedServer server) {
@@ -270,6 +309,58 @@ public final class BenchmarkController {
         return true;
     }
 
+    // Spawns a static armor stand so the render loop exercises the entity
+    // culling path with the same open terrain and enclosed correctness
+    // signals as the chest. The client world in this scenario holds no
+    // delivered chunks (the integrated server streams them around its own
+    // player, which never moves), so every position resolves to the shared
+    // empty chunk, whose coordinates are (0, 0). Chunk.addEntity rejects
+    // entities outside that chunk, so the stand floats inside it, at a
+    // position the pinned camera still sees.
+    private boolean placeBenchEntity() {
+        if (standPlaced) {
+            return true;
+        }
+        if (mc.theWorld == null) {
+            return false;
+        }
+        if (standInstance == null) {
+            standInstance = new EntityArmorStand(mc.theWorld,
+                    STAND_X, STAND_Y, STAND_Z);
+            mc.theWorld.spawnEntityInWorld(standInstance);
+            System.out.println("[Oldium] bench armor stand spawned at "
+                    + STAND_X + ", " + STAND_Y + ", " + STAND_Z);
+        }
+        net.minecraft.world.chunk.Chunk chunk = mc.theWorld
+                .getChunkFromBlockCoords(new BlockPos(STAND_XI, STAND_YI, STAND_ZI));
+        // The render loop only calls renderEntitySimple for entities whose
+        // position block is "loaded"; with no delivered chunks that check
+        // consults the shared empty chunk, whose loaded flag is false. One
+        // reflective flip makes the scenario's client-side state renderable.
+        if (!benchChunkMarkedLoaded) {
+            try {
+                java.lang.reflect.Field loadedField = net.minecraft.world.chunk.Chunk.class
+                        .getDeclaredField("isChunkLoaded");
+                loadedField.setAccessible(true);
+                loadedField.setBoolean(chunk, true);
+                benchChunkMarkedLoaded = true;
+            } catch (ReflectiveOperationException e) {
+                System.out.println("[Oldium] chunk loaded flag flip failed: " + e);
+            }
+        }
+        net.minecraft.util.ClassInheritanceMultiMap<Entity>[] lists =
+                chunk.getEntityLists();
+        int level = STAND_YI >> 4;
+        if (!lists[level].contains(standInstance)) {
+            chunk.addEntity(standInstance);
+            return false;
+        }
+        standPlaced = true;
+        return true;
+    }
+
+    private boolean benchChunkMarkedLoaded;
+
     private void pinPlayer(EntityPlayerSP player) {
         player.setPositionAndRotation(SPAWN_X, SPAWN_Y, SPAWN_Z, SPAWN_YAW, SPAWN_PITCH);
         player.motionX = 0.0D;
@@ -298,6 +389,8 @@ public final class BenchmarkController {
     private void beginOcclusionCheck() {
         occlusionSnapshotRendered = TileEntityOcclusion.getRenderedCount();
         occlusionSnapshotCulled = TileEntityOcclusion.getCulledCount();
+        occlusionSnapshotEntityRendered = EntityOcclusion.getRenderedCount();
+        occlusionSnapshotEntityCulled = EntityOcclusion.getCulledCount();
         coverBenchChest();
         phase = Phase.COVERED;
         phaseEnd = System.currentTimeMillis() + Math.min(settleMs, 2000L);
@@ -312,13 +405,20 @@ public final class BenchmarkController {
         // chests). The culler ends its rays a step before the box corners,
         // so the occluder shell extends one block past the box on every
         // side; every raycast sample then lands inside opaque stone.
-        for (int x = -2; x <= 3; x++) {
-            for (int y = -1; y <= 3; y++) {
-                for (int z = -2; z <= 3; z++) {
+        placeOccluderShell(chestAnchor, -2, 3, -1, 3, -2, 3);
+        placeOccluderShell(new BlockPos(STAND_XI, STAND_YI, STAND_ZI),
+                -2, 3, -1, 3, -2, 3);
+    }
+
+    private void placeOccluderShell(BlockPos center, int x0, int x1,
+            int y0, int y1, int z0, int z1) {
+        for (int x = x0; x <= x1; x++) {
+            for (int y = y0; y <= y1; y++) {
+                for (int z = z0; z <= z1; z++) {
                     if (x == 0 && y == 0 && z == 0) {
                         continue;
                     }
-                    BlockPos cover = chestAnchor.add(x, y, z);
+                    BlockPos cover = center.add(x, y, z);
                     if (mc.theWorld.getBlockState(cover).getBlock()
                             != Blocks.stone) {
                         mc.theWorld.setBlockState(cover,
@@ -369,7 +469,126 @@ public final class BenchmarkController {
                 + " client_block=" + clientBlock.getLocalizedName()
                 + " server_tile_entity=" + (serverTileEntity != null));
         logRenderLists();
+        logEntityChain();
     }
+
+    // Verification signal for the entity culling scenario.
+    private void logEntityChain() {
+        if (mc.theWorld == null) {
+            return;
+        }
+        int size = mc.theWorld.getLoadedEntityList().size();
+        boolean found = false;
+        boolean dead = false;
+        for (Entity entity : mc.theWorld.getLoadedEntityList()) {
+            if (entity instanceof EntityArmorStand) {
+                found = true;
+                dead = entity.isDead;
+            }
+        }
+        System.out.println("[Oldium] entity chain: loaded_entities=" + size
+                + " armor_stand_present=" + found
+                + " armor_stand_dead=" + dead);
+        net.minecraft.world.chunk.Chunk chunk = mc.theWorld
+                .getChunkFromChunkCoords(0, 0);
+        int clientChunks = -1;
+        try {
+            java.lang.reflect.Field providerField = mc.theWorld.getClass()
+                    .getField("chunkProvider");
+            providerField.setAccessible(true);
+            Object provider = providerField.get(mc.theWorld);
+            java.lang.reflect.Field mappingField = provider.getClass()
+                    .getDeclaredField("chunkMapping");
+            mappingField.setAccessible(true);
+            clientChunks = ((net.minecraft.util.LongHashMap) mappingField
+                    .get(provider)).getNumHashElements();
+        } catch (ReflectiveOperationException e) {
+            System.out.println("[Oldium] chunk count probe failed: " + e);
+        }
+        System.out.println("[Oldium] entity chain: loaded_chunks=" + clientChunks
+                + " chunk00=" + chunk.getClass().getSimpleName()
+                + " stand_chunk_level=" + chunk.getEntityLists()[STAND_YI >> 4]
+                        .size()
+                + " stand_registered=" + chunk.getEntityLists()[STAND_YI >> 4]
+                        .contains(standInstance));
+        IntegratedServer server = mc.getIntegratedServer();
+        if (server != null && server.worldServers.length > 0) {
+            WorldServer serverWorld = server.worldServers[0];
+            Entity player = serverWorld.playerEntities.isEmpty()
+                    ? null : (Entity) serverWorld.playerEntities.get(0);
+            int tracked = 0;
+            boolean trackedStand = false;
+            try {
+                java.lang.reflect.Field entriesField = serverWorld
+                        .getEntityTracker().getClass()
+                        .getDeclaredField("trackedEntities");
+                entriesField.setAccessible(true);
+                java.util.Set<?> entries = (java.util.Set<?>) entriesField
+                        .get(serverWorld.getEntityTracker());
+                for (Object entry : entries) {
+                    tracked++;
+                    if (((net.minecraft.entity.EntityTrackerEntry) entry).trackedEntity
+                            instanceof EntityArmorStand) {
+                        trackedStand = true;
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                System.out.println("[Oldium] tracker probe failed: " + e);
+            }
+            System.out.println("[Oldium] server chain: player_pos="
+                    + (player == null ? "none"
+                            : player.posX + "," + player.posY + "," + player.posZ)
+                    + " tracked_entries=" + tracked
+                    + " stand_tracked=" + trackedStand);
+        }
+        if (!found) {
+            return;
+        }
+        // The render loop walks the per-render-chunk entity lists for chunks
+        // in the visible set, so both links must be present.
+        net.minecraft.util.ClassInheritanceMultiMap<Entity>[] lists =
+                chunk.getEntityLists();
+        System.out.println("[Oldium] entity chain: chunk_y0_entities="
+                + lists[0].size()
+                + " chunk_y0_has_stand=" + lists[0].contains(standInstance));
+        try {
+            java.lang.reflect.Field infos = mc.renderGlobal.getClass()
+                    .getDeclaredField("renderInfos");
+            infos.setAccessible(true);
+            List<?> renderInfos = (List<?>) infos.get(mc.renderGlobal);
+            int matching = 0;
+            for (Object info : renderInfos) {
+                RenderChunk renderChunk = renderChunkOf(info);
+                if (renderChunk != null
+                        && renderChunk.getPosition().getX() >> 4 == 0
+                        && renderChunk.getPosition().getZ() >> 4 == 2
+                        && renderChunk.getPosition().getY() == 0) {
+                    matching++;
+                }
+            }
+            System.out.println("[Oldium] entity chain: render_infos=" + renderInfos.size()
+                    + " ground_chunk_in_view=" + (matching > 0));
+        } catch (ReflectiveOperationException e) {
+            System.out.println("[Oldium] render infos probe failed: " + e);
+        }
+    }
+
+
+    private RenderChunk renderChunkOf(Object renderInfo) {
+        try {
+            for (java.lang.reflect.Field field : renderInfo.getClass()
+                    .getDeclaredFields()) {
+                if (RenderChunk.class.isAssignableFrom(field.getType())) {
+                    field.setAccessible(true);
+                    return (RenderChunk) field.get(renderInfo);
+                }
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return null;
+    }
+
+    private EntityArmorStand standInstance;
 
     // Dumps the two render-side tile entity lists (per-chunk compiled lists
     // and the global rebuild set) so a scenario failure can be attributed to
@@ -534,6 +753,24 @@ public final class BenchmarkController {
         json.append("      \"covered_culled\": ")
                 .append(TileEntityOcclusion.getCulledCount()
                         - occlusionSnapshotCulled).append("\n");
+        json.append("    }\n");
+        json.append("  },\n");
+        json.append("  \"entities\": {\n");
+        json.append("    \"rendered\": ").append(EntityOcclusion.getRenderedCount())
+                .append(",\n");
+        json.append("    \"culled\": ").append(EntityOcclusion.getCulledCount())
+                .append(",\n");
+        json.append("    \"occlusion_check\": {\n");
+        json.append("      \"open_rendered\": ")
+                .append(occlusionSnapshotEntityRendered).append(",\n");
+        json.append("      \"open_culled\": ")
+                .append(occlusionSnapshotEntityCulled).append(",\n");
+        json.append("      \"covered_rendered\": ")
+                .append(EntityOcclusion.getRenderedCount()
+                        - occlusionSnapshotEntityRendered).append(",\n");
+        json.append("      \"covered_culled\": ")
+                .append(EntityOcclusion.getCulledCount()
+                        - occlusionSnapshotEntityCulled).append("\n");
         json.append("    }\n");
         json.append("  },\n");
         json.append("  \"gc\": ").append(gcDeltaJson()).append(",\n");

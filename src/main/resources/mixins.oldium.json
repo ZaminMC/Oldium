@@ -7,7 +7,8 @@
   "mixins": [],
   "client": [
     "MinecraftMixin",
-    "TileEntityRendererDispatcherMixin"
+    "TileEntityRendererDispatcherMixin",
+    "RenderManagerMixin"
   ],
   "injectors": {
     "defaultRequire": 1
