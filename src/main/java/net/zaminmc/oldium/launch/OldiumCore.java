@@ -15,6 +15,9 @@ public final class OldiumCore implements IFMLLoadingPlugin {
     public OldiumCore() {
         MixinBootstrap.init();
         Mixins.addConfiguration("mixins.oldium.json");
+        if (Boolean.getBoolean("oldium.benchmark")) {
+            Mixins.addConfiguration("mixins.oldium.bench.json");
+        }
         MixinEnvironment.getDefaultEnvironment().setSide(MixinEnvironment.Side.CLIENT);
     }
 

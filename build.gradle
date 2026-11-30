@@ -53,6 +53,18 @@ jar {
 
 tasks.withType(JavaExec) {
     jvmArgs '-Dfml.coreMods.load=net.zaminmc.oldium.launch.OldiumCore'
+    if (project.hasProperty('bench')) {
+        jvmArgs '-Doldium.benchmark=true'
+        if (project.hasProperty('bench.frames')) {
+            jvmArgs "-Doldium.bench.frames=${project.property('bench.frames')}"
+        }
+        if (project.hasProperty('bench.seconds')) {
+            jvmArgs "-Doldium.bench.seconds=${project.property('bench.seconds')}"
+        }
+        if (project.hasProperty('bench.settle_ms')) {
+            jvmArgs "-Doldium.bench.settle_ms=${project.property('bench.settle_ms')}"
+        }
+    }
 }
 
 processResources {

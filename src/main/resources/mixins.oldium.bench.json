@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.7",
+  "package": "net.zaminmc.oldium.mixin.bench",
+  "compatibilityLevel": "JAVA_8",
+  "refmap": "mixins.oldium.refmap.json",
+  "mixins": [],
+  "client": [
+    "MinecraftBenchmarkMixin",
+    "EntityRendererBenchmarkMixin",
+    "RenderChunkBenchmarkMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
