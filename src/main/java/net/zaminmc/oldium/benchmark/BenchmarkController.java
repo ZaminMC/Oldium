@@ -1,12 +1,17 @@
 package net.zaminmc.oldium.benchmark;
 
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockChest;
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.client.renderer.chunk.RenderChunk;
 import net.minecraft.init.Blocks;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.util.BlockPos;
 import net.minecraft.util.EnumFacing;
@@ -30,6 +35,7 @@ import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -56,7 +62,7 @@ public final class BenchmarkController {
         return INSTANCE;
     }
 
-    private enum Phase { WAIT_MENU, LOADING, SETTLE, MEASURE, REPORT }
+    private enum Phase { WAIT_MENU, LOADING, SETTLE, MEASURE, COVERED, REPORT }
 
     private final AtomicBoolean launched = new AtomicBoolean();
     private Phase phase = Phase.WAIT_MENU;
@@ -68,6 +74,7 @@ public final class BenchmarkController {
     private long phaseEnd;
     private Minecraft mc;
     private boolean chestPlaced;
+    private BlockPos chestAnchor;
 
     // Per-frame timing, written from the tick and render hooks on the client
     // thread. Rebuild statistics arrive from the chunk compiler worker threads.
@@ -89,6 +96,8 @@ public final class BenchmarkController {
     private long rebuildSnapshot;
     private long rebuildNanosSnapshot;
     private long measureStartNanos;
+    private long occlusionSnapshotRendered;
+    private long occlusionSnapshotCulled;
     private long gcCountsSnapshot;
     private long gcMillisSnapshot;
     private long clientThreadAllocSnapshot;
@@ -124,6 +133,9 @@ public final class BenchmarkController {
                     beginMeasure();
                 }
             } else if (phase == Phase.MEASURE && measureComplete()) {
+                beginOcclusionCheck();
+            } else if (phase == Phase.COVERED
+                    && System.currentTimeMillis() >= phaseEnd) {
                 report();
             }
         }
@@ -200,18 +212,62 @@ public final class BenchmarkController {
     private boolean placeBenchTileEntities(IntegratedServer server) {
         // The scenario needs a tile entity in open terrain so the render loop
         // exercises the culling path; the report asserts it stays visible.
-        // Server chunks may not be loaded when the world first appears, so
-        // this retries until the block is really placed.
-        if (server == null || server.worldServers.length == 0) {
+        if (chestPlaced) {
+            return true;
+        }
+        if (chestAnchor == null) {
+            // The server side is the authority; its chunks may not be loaded
+            // when the world first appears, so this retries until placed.
+            if (server == null || server.worldServers.length == 0) {
+                return false;
+            }
+            WorldServer world = server.worldServers[0];
+            // The pinned camera sits 35 blocks above the ground looking down
+            // at 25 degrees; the visible ground band starts ~30 blocks south,
+            // so the chest goes there to guarantee a tile entity in view.
+            BlockPos anchor = new BlockPos(0, world.getSpawnPoint().getY() + 1, 40);
+            if (!world.setBlockState(anchor, Blocks.chest.getDefaultState()
+                    .withProperty(BlockChest.FACING, EnumFacing.SOUTH), 3)) {
+                return false;
+            }
+            chestAnchor = anchor;
+            System.out.println("[Oldium] bench chest placed at " + anchor
+                    + ", server tile entity present: "
+                    + (world.getTileEntity(anchor) != null));
+        }
+        // The integrated server does not reliably deliver single-block
+        // updates to the client in this scenario, so the client world is set
+        // directly as well; Chunk.setBlockState creates the tile entity and
+        // marks the chunk region for a rebuild, which is what the render
+        // path reads.
+        if (mc.theWorld == null) {
             return false;
         }
-        WorldServer world = server.worldServers[0];
-        // The pinned camera sits 35 blocks above the ground looking down at
-        // 25 degrees; the visible ground band starts ~20 blocks south, so the
-        // chest goes into that band to guarantee a tile entity in view.
-        BlockPos anchor = new BlockPos(0, world.getSpawnPoint().getY() + 1, 27);
-        return world.setBlockState(anchor, Blocks.chest.getDefaultState()
-                .withProperty(BlockChest.FACING, EnumFacing.SOUTH), 3);
+        if (mc.theWorld.getBlockState(chestAnchor).getBlock() != Blocks.chest) {
+            mc.theWorld.setBlockState(chestAnchor, Blocks.chest.getDefaultState()
+                    .withProperty(BlockChest.FACING, EnumFacing.SOUTH), 3);
+        }
+        // The client defers tile entity creation through a per-chunk queue
+        // whose entries only join the world list, leaving getTileEntity
+        // (chunk-map backed) empty; the chunk rebuild reads the same empty
+        // lookup, so the tile entity is created and registered here the way
+        // the immediate path would.
+        TileEntity chestTileEntity = mc.theWorld.getTileEntity(chestAnchor);
+        if (chestTileEntity == null) {
+            chestTileEntity = new TileEntityChest();
+            chestTileEntity.setWorldObj(mc.theWorld);
+            chestTileEntity.setPos(chestAnchor);
+            mc.theWorld.setTileEntity(chestAnchor, chestTileEntity);
+        }
+        // The chunk rebuild pipeline drains slowly under software renderers
+        // and can stall behind the initial load backlog, so the tile entity
+        // is also added to the global render set: the vanilla path for tile
+        // entities whose chunk lists are stale, which renderEntities walks
+        // every frame.
+        mc.renderGlobal.updateTileEntities(Collections.<TileEntity>emptyList(),
+                Collections.singletonList(chestTileEntity));
+        chestPlaced = true;
+        return true;
     }
 
     private void pinPlayer(EntityPlayerSP player) {
@@ -231,6 +287,133 @@ public final class BenchmarkController {
         gcMillisSnapshot = totalGcMillis();
         clientThreadAllocSnapshot = allocatedBytes();
         renderer = GL11.glGetString(GL11.GL_RENDERER);
+        ensureChestInRenderSet();
+        logTileEntityChain();
+    }
+
+    // Second scenario leg: enclose the bench chest in opaque blocks so the
+    // occlusion culler must drop it. The raycast reads the live client world
+    // state, so no chunk rebuild is involved; the short wait only lets the
+    // culler's result cache expire.
+    private void beginOcclusionCheck() {
+        occlusionSnapshotRendered = TileEntityOcclusion.getRenderedCount();
+        occlusionSnapshotCulled = TileEntityOcclusion.getCulledCount();
+        coverBenchChest();
+        phase = Phase.COVERED;
+        phaseEnd = System.currentTimeMillis() + Math.min(settleMs, 2000L);
+    }
+
+    private void coverBenchChest() {
+        if (mc.theWorld == null || chestAnchor == null) {
+            return;
+        }
+        // The chest render bounding box spans the block offsets (-1, 0, -1)
+        // to (2, 2, 2) from the chest position (Forge enlarges it for double
+        // chests). The culler ends its rays a step before the box corners,
+        // so the occluder shell extends one block past the box on every
+        // side; every raycast sample then lands inside opaque stone.
+        for (int x = -2; x <= 3; x++) {
+            for (int y = -1; y <= 3; y++) {
+                for (int z = -2; z <= 3; z++) {
+                    if (x == 0 && y == 0 && z == 0) {
+                        continue;
+                    }
+                    BlockPos cover = chestAnchor.add(x, y, z);
+                    if (mc.theWorld.getBlockState(cover).getBlock()
+                            != Blocks.stone) {
+                        mc.theWorld.setBlockState(cover,
+                                Blocks.stone.getDefaultState(), 3);
+                    }
+                }
+            }
+        }
+    }
+
+    // The global render set is re-asserted at the measure start: chunk
+    // rebuilds during the settle window re-populate it from their own
+    // compiled lists and can drop the bench tile entity. No rebuilds run
+    // during the static measure window, so the entry stays put.
+    private void ensureChestInRenderSet() {
+        if (mc.theWorld == null || chestAnchor == null) {
+            return;
+        }
+        TileEntity chest = mc.theWorld.getTileEntity(chestAnchor);
+        if (chest != null) {
+            mc.renderGlobal.updateTileEntities(Collections.<TileEntity>emptyList(),
+                    Collections.singletonList(chest));
+        }
+    }
+
+    // Verification signal for the tile-entity culling scenario: the report
+    // asserts rendered > 0, so every link between the server-side placement,
+    // the client world state and the render path must be observable.
+    private void logTileEntityChain() {
+        if (mc.theWorld == null || chestAnchor == null) {
+            System.out.println("[Oldium] tile entity chain: world not loaded or chest never placed");
+            return;
+        }
+        int clientChests = 0;
+        for (TileEntity tileEntity : mc.theWorld.loadedTileEntityList) {
+            if (tileEntity instanceof TileEntityChest) {
+                clientChests++;
+            }
+        }
+        IBlockState clientState = mc.theWorld.getBlockState(chestAnchor);
+        Block clientBlock = clientState.getBlock();
+        IntegratedServer server = mc.getIntegratedServer();
+        TileEntity serverTileEntity = server != null && server.worldServers.length > 0
+                ? server.worldServers[0].getTileEntity(chestAnchor) : null;
+        System.out.println("[Oldium] tile entity chain: client_tile_entities="
+                + mc.theWorld.loadedTileEntityList.size()
+                + " client_chests=" + clientChests
+                + " client_block=" + clientBlock.getLocalizedName()
+                + " server_tile_entity=" + (serverTileEntity != null));
+        logRenderLists();
+    }
+
+    // Dumps the two render-side tile entity lists (per-chunk compiled lists
+    // and the global rebuild set) so a scenario failure can be attributed to
+    // the world state or to the chunk rebuild pipeline.
+    private void logRenderLists() {
+        TileEntity chest = mc.theWorld.getTileEntity(chestAnchor);
+        try {
+            java.lang.reflect.Field viewFrustumField = mc.renderGlobal.getClass()
+                    .getDeclaredField("viewFrustum");
+            viewFrustumField.setAccessible(true);
+            Object viewFrustum = viewFrustumField.get(mc.renderGlobal);
+            java.lang.reflect.Field chunksField = viewFrustum.getClass()
+                    .getDeclaredField("renderChunks");
+            chunksField.setAccessible(true);
+            Object[] renderChunks = (Object[]) chunksField.get(viewFrustum);
+            int chunkX = chestAnchor.getX() >> 4;
+            int chunkZ = chestAnchor.getZ() >> 4;
+            for (Object renderChunkObject : renderChunks) {
+                RenderChunk renderChunk = (RenderChunk) renderChunkObject;
+                BlockPos position = renderChunk.getPosition();
+                if ((position.getX() >> 4) != chunkX
+                        || (position.getZ() >> 4) != chunkZ) {
+                    continue;
+                }
+                List<TileEntity> compiled = renderChunk.getCompiledChunk()
+                        .getTileEntities();
+                System.out.println("[Oldium] render chunk " + position
+                        + ": compiled_tile_entities=" + compiled.size()
+                        + " contains_chest=" + compiled.contains(chest)
+                        + " needs_update=" + renderChunk.isNeedsUpdate());
+            }
+        } catch (ReflectiveOperationException e) {
+            System.out.println("[Oldium] render list probe failed: " + e);
+        }
+        try {
+            java.lang.reflect.Field setField = mc.renderGlobal.getClass()
+                    .getDeclaredField("setTileEntities");
+            setField.setAccessible(true);
+            Object set = setField.get(mc.renderGlobal);
+            System.out.println("[Oldium] global render tile entity set size="
+                    + ((java.util.Set<?>) set).size());
+        } catch (ReflectiveOperationException e) {
+            System.out.println("[Oldium] global set probe failed: " + e);
+        }
     }
 
     private boolean measureComplete() {
@@ -336,8 +519,22 @@ public final class BenchmarkController {
                 .append(String.format("%.3f", rebuildMaxNanos.get() / 1000000.0D)).append("\n");
         json.append("  },\n");
         json.append("  \"tile_entities\": {\n");
-        json.append("    \"rendered\": ").append(TileEntityOcclusion.getRenderedCount()).append(",\n");
-        json.append("    \"culled\": ").append(TileEntityOcclusion.getCulledCount()).append("\n");
+        json.append("    \"rendered\": ").append(TileEntityOcclusion.getRenderedCount())
+                .append(",\n");
+        json.append("    \"culled\": ").append(TileEntityOcclusion.getCulledCount())
+                .append(",\n");
+        json.append("    \"occlusion_check\": {\n");
+        json.append("      \"open_rendered\": ")
+                .append(occlusionSnapshotRendered).append(",\n");
+        json.append("      \"open_culled\": ")
+                .append(occlusionSnapshotCulled).append(",\n");
+        json.append("      \"covered_rendered\": ")
+                .append(TileEntityOcclusion.getRenderedCount()
+                        - occlusionSnapshotRendered).append(",\n");
+        json.append("      \"covered_culled\": ")
+                .append(TileEntityOcclusion.getCulledCount()
+                        - occlusionSnapshotCulled).append("\n");
+        json.append("    }\n");
         json.append("  },\n");
         json.append("  \"gc\": ").append(gcDeltaJson()).append(",\n");
         json.append("  \"allocation\": {\n");

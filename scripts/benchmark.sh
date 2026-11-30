@@ -28,6 +28,7 @@ if [ -z "${JAVA_HOME:-}" ]; then
 fi
 
 mkdir -p run/benchmarks
+rm -f run/benchmarks/benchmark-*.json
 rm -f "$OUT_LOG"
 rm -rf run/saves/oldium-bench
 
