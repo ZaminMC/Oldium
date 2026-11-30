@@ -16,13 +16,14 @@ on real hardware — they isolate CPU-side rendering and game-loop work.
 - Camera pinned at (0.5, 40, 0.5), yaw 0, pitch 25, zero motion.
 - Default render distance (12 chunks).
 - A chest tile entity placed in the visible ground band south of the camera
-  so every run exercises the tile entity render and culling path.
+  and a static armor stand floating in the visible band, so every run
+  exercises the tile entity and entity culling paths.
 - 20 s settle after world load, then one measure window capped at 600 frames
   or 20 s, whichever comes first.
-- After the measure window the chest is enclosed in stone one block past its
-  render bounding box and the report records a short covered window: the
-  culler must drop the tile entity there, while the open-terrain window must
-  never cull it.
+- After the measure window the chest and the stand are enclosed in stone one
+  block past their render bounding boxes and the report records a short
+  covered window: the cullers must drop them there, while the open-terrain
+  window must never cull them.
 
 ## Metrics
 
@@ -41,6 +42,7 @@ on real hardware — they isolate CPU-side rendering and game-loop work.
   (`rendered`, `culled`) and the covered window deltas
   (`occlusion_check.covered_culled > 0` is the culling correctness signal;
   `open_culled == 0` is the false-cull signal).
+- `entities`: the same counters and occlusion check for the entity path.
 - `gc`: JVM-wide collection counts and times, plus the delta across the
   measure window.
 - `allocation`: bytes allocated on the client thread across the measure
@@ -50,29 +52,31 @@ on real hardware — they isolate CPU-side rendering and game-loop work.
 
 Environment: Linux 6.x (Debian 13), 2 cores, JDK 1.8.0_514 (Temurin),
 llvmpipe (LLVM 19.1.7, 256 bits), ForgeGradle 2.1 dev client.
-Recorded 2026-11-30 (scenario revision with the tile entity legs); raw
-report in `benchmarks/baseline-superflat-static.json`.
+Recorded 2026-11-30 (scenario revision with the tile entity and entity
+legs); raw report in `benchmarks/baseline-superflat-static.json`.
 
 | Metric | Value |
 | --- | --- |
-| Frames | 604 |
-| fps_avg | 65.18 |
-| fps_1pct_low | 29.43 |
-| Tile entities open | 1948 rendered, 0 culled |
-| Tile entities covered | 23 rendered, 119 culled |
-| frame_ms p50 / p99 / max | 9.930 / 28.215 / 42.292 |
-| work_ms p50 / p99 | 2.650 / 17.943 |
-| Chunk rebuilds (window) | 3 (33.8 ms total, 23.1 ms max) |
-| GC collections (window) | 1 (13 ms) |
-| Client thread allocation | 105.2 MB |
-| Heap used at report | 239.8 MB |
+| Frames | 603 |
+| fps_avg | 64.34 |
+| fps_1pct_low | 31.05 |
+| Tile entities open | 2013 rendered, 0 culled |
+| Tile entities covered | 7 rendered, 131 culled |
+| Entities open | 2013 rendered, 0 culled |
+| Entities covered | 7 rendered, 131 culled |
+| frame_ms p50 / p99 / max | 9.947 / 29.143 / 43.456 |
+| work_ms p50 / p99 | 2.326 / 12.202 |
+| Chunk rebuilds (window) | 23 (125.5 ms total, 49.7 ms max) |
+| GC collections (window) | 1 (33 ms) |
+| Client thread allocation | 110.1 MB |
+| Heap used at report | 289.1 MB |
 
 The static-camera superflat scene performs almost no chunk rebuilds in the
 measure window (the few recorded come from the occlusion shell placement at
 the window's end); sustained rebuild behavior is exercised separately when
 movement scenarios are added to the harness. Run-to-run variance in this
-environment is roughly ±10% on `fps_avg` (two consecutive runs measured 86.06 and 97.83);
-treat small deltas as noise and compare distributions, not single numbers.
+environment is roughly ±15% on `fps_avg`; treat small deltas as noise and
+compare distributions, not single numbers.
 
 ## Reproducing
 

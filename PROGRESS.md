@@ -26,10 +26,12 @@ verified foundation. Next phase: rendering engine implementation (Phase 3).
 ## Culling
 
 - [todo] Hidden block-face elimination
-- [todo] Entity occlusion culling
+- [done] Entity occlusion culling (same conservative ray test as tile
+  entities, per-entity cache; verified in-game: open terrain 2013 rendered /
+  0 culled, enclosed stand 131 culled in the covered benchmark window)
 - [done] Tile entity occlusion culling (rays to render-box corners, cached;
-  verified in-game: open terrain 1948 rendered / 0 culled, enclosed chest
-  119 culled in the covered benchmark window)
+  verified in-game: open terrain 2013 rendered / 0 culled, enclosed chest
+  131 culled in the covered benchmark window)
 
 ## Memory
 
