@@ -47,7 +47,7 @@ verified foundation. Next phase: rendering engine implementation (Phase 3).
 ## Validation
 
 - [done] Local headless smoke harness (scripts/smoke-test.sh; real client, log assertions)
-- [working] Client smoke test wired into CI (scripts committed, first CI runs pending)
+- [done] Client smoke test wired into CI (smoke job green on GitHub Actions, runs 46324185347 and 46326910929)
 - [done] Benchmark harness and first baseline (scripts/benchmark.sh, docs/BENCHMARKS.md)
 - [todo] Moving-camera benchmark scenarios (chunk rebuild exercise)
 - [todo] In-game rendering correctness verification
