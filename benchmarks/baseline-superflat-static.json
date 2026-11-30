@@ -14,52 +14,62 @@
     "cores": 2,
     "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)"
   },
-  "frames": 604,
-  "duration_s": 9.264,
-  "fps_avg": 65.20,
-  "fps_1pct_low": 29.43,
+  "frames": 603,
+  "duration_s": 9.371,
+  "fps_avg": 64.34,
+  "fps_1pct_low": 31.05,
   "frame_ms": {
-    "p50": 9.930,
-    "p99": 28.215,
-    "max": 42.292
+    "p50": 9.947,
+    "p99": 29.143,
+    "max": 43.456
   },
   "work_ms": {
-    "p50": 2.650,
-    "p99": 17.943
+    "p50": 2.326,
+    "p99": 12.202
   },
   "phase_ms_avg": {
-    "tick": 0.012,
-    "render": 2.838
+    "tick": 0.008,
+    "render": 2.52
   },
   "chunk_rebuilds": {
-    "window": 3,
-    "total_ms": 33.834,
-    "max_ms": 23.091
+    "window": 23,
+    "total_ms": 125.54,
+    "max_ms": 49.664
   },
   "tile_entities": {
-    "rendered": 1971,
-    "culled": 119,
+    "rendered": 2020,
+    "culled": 131,
     "occlusion_check": {
-      "open_rendered": 1948,
+      "open_rendered": 2013,
       "open_culled": 0,
-      "covered_rendered": 23,
-      "covered_culled": 119
+      "covered_rendered": 7,
+      "covered_culled": 131
     }
   },
   "gc": {
     "PS Scavenge": {
       "count": 42,
-      "ms": 1062
+      "ms": 1038
     },
     "PS MarkSweep": {
-      "count": 8,
-      "ms": 2266
+      "count": 7,
+      "ms": 1800
     },
     "window_count": 1,
-    "window_ms": 13
+    "window_ms": 33
   },
   "allocation": {
-    "client_thread_mb": 105.2
+    "client_thread_mb": 110.1
   },
-  "heap_used_mb": 239.8
+  "heap_used_mb": 289.1,
+  "entities": {
+    "rendered": 2020,
+    "culled": 131,
+    "occlusion_check": {
+      "open_rendered": 2013,
+      "open_culled": 0,
+      "covered_rendered": 7,
+      "covered_culled": 131
+    }
+  }
 }

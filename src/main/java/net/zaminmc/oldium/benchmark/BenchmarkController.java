@@ -70,6 +70,11 @@ public final class BenchmarkController {
     private static final int STAND_YI = 30;
     private static final int STAND_ZI = 12;
 
+    // The scenario's client-side chunk: holds the bench entity, its floor
+    // and the occlusion shells.
+    private static final int BENCH_CHUNK_X = 0;
+    private static final int BENCH_CHUNK_Z = 0;
+
     private static final BenchmarkController INSTANCE = new BenchmarkController();
 
     public static BenchmarkController get() {
@@ -311,12 +316,10 @@ public final class BenchmarkController {
 
     // Spawns a static armor stand so the render loop exercises the entity
     // culling path with the same open terrain and enclosed correctness
-    // signals as the chest. The client world in this scenario holds no
-    // delivered chunks (the integrated server streams them around its own
-    // player, which never moves), so every position resolves to the shared
-    // empty chunk, whose coordinates are (0, 0). Chunk.addEntity rejects
-    // entities outside that chunk, so the stand floats inside it, at a
-    // position the pinned camera still sees.
+    // signals as the chest. The client world receives no delivered chunks
+    // in this scenario, so the stand lives in the scenario chunk created
+    // by ensureBenchChunk, floating at a height the pinned camera still
+    // sees.
     private boolean placeBenchEntity() {
         if (standPlaced) {
             return true;
@@ -324,30 +327,20 @@ public final class BenchmarkController {
         if (mc.theWorld == null) {
             return false;
         }
+        ensureBenchChunk();
         if (standInstance == null) {
+            // A floor keeps the floating stand at its spawn height; the
+            // client world has no terrain of its own to land on.
+            mc.theWorld.setBlockState(new BlockPos(STAND_XI, STAND_YI - 1,
+                    STAND_ZI), Blocks.stone.getDefaultState(), 3);
             standInstance = new EntityArmorStand(mc.theWorld,
                     STAND_X, STAND_Y, STAND_Z);
             mc.theWorld.spawnEntityInWorld(standInstance);
             System.out.println("[Oldium] bench armor stand spawned at "
                     + STAND_X + ", " + STAND_Y + ", " + STAND_Z);
         }
-        net.minecraft.world.chunk.Chunk chunk = mc.theWorld
-                .getChunkFromBlockCoords(new BlockPos(STAND_XI, STAND_YI, STAND_ZI));
-        // The render loop only calls renderEntitySimple for entities whose
-        // position block is "loaded"; with no delivered chunks that check
-        // consults the shared empty chunk, whose loaded flag is false. One
-        // reflective flip makes the scenario's client-side state renderable.
-        if (!benchChunkMarkedLoaded) {
-            try {
-                java.lang.reflect.Field loadedField = net.minecraft.world.chunk.Chunk.class
-                        .getDeclaredField("isChunkLoaded");
-                loadedField.setAccessible(true);
-                loadedField.setBoolean(chunk, true);
-                benchChunkMarkedLoaded = true;
-            } catch (ReflectiveOperationException e) {
-                System.out.println("[Oldium] chunk loaded flag flip failed: " + e);
-            }
-        }
+        net.minecraft.world.chunk.Chunk chunk = mc.theWorld.getChunkFromChunkCoords(
+                BENCH_CHUNK_X, BENCH_CHUNK_Z);
         net.minecraft.util.ClassInheritanceMultiMap<Entity>[] lists =
                 chunk.getEntityLists();
         int level = STAND_YI >> 4;
@@ -359,7 +352,40 @@ public final class BenchmarkController {
         return true;
     }
 
-    private boolean benchChunkMarkedLoaded;
+    // The client world receives no delivered chunks in this scenario (the
+    // integrated server streams them around its own player, which never
+    // moves), but the render loop needs a real loaded chunk to render
+    // entities from. One is created through the client chunk provider,
+    // exactly like a delivered chunk, and marked loaded.
+    private void ensureBenchChunk() {
+        if (benchChunkCreated || mc.theWorld == null) {
+            return;
+        }
+        try {
+            java.lang.reflect.Field providerField = net.minecraft.world.World.class
+                    .getDeclaredField("chunkProvider");
+            providerField.setAccessible(true);
+            net.minecraft.client.multiplayer.ChunkProviderClient provider =
+                    (net.minecraft.client.multiplayer.ChunkProviderClient)
+                            providerField.get(mc.theWorld);
+            net.minecraft.world.chunk.Chunk chunk = provider.provideChunk(
+                    BENCH_CHUNK_X, BENCH_CHUNK_Z);
+            if (chunk.isEmpty()) {
+                chunk = provider.loadChunk(BENCH_CHUNK_X, BENCH_CHUNK_Z);
+            }
+            java.lang.reflect.Field loadedField = net.minecraft.world.chunk.Chunk.class
+                    .getDeclaredField("isChunkLoaded");
+            loadedField.setAccessible(true);
+            loadedField.setBoolean(chunk, true);
+            benchChunkCreated = true;
+            System.out.println("[Oldium] bench chunk created at "
+                    + BENCH_CHUNK_X + ", " + BENCH_CHUNK_Z);
+        } catch (ReflectiveOperationException e) {
+            System.out.println("[Oldium] bench chunk creation failed: " + e);
+        }
+    }
+
+    private boolean benchChunkCreated;
 
     private void pinPlayer(EntityPlayerSP player) {
         player.setPositionAndRotation(SPAWN_X, SPAWN_Y, SPAWN_Z, SPAWN_YAW, SPAWN_PITCH);
@@ -468,7 +494,6 @@ public final class BenchmarkController {
                 + " client_chests=" + clientChests
                 + " client_block=" + clientBlock.getLocalizedName()
                 + " server_tile_entity=" + (serverTileEntity != null));
-        logRenderLists();
         logEntityChain();
     }
 
@@ -489,151 +514,24 @@ public final class BenchmarkController {
         System.out.println("[Oldium] entity chain: loaded_entities=" + size
                 + " armor_stand_present=" + found
                 + " armor_stand_dead=" + dead);
-        net.minecraft.world.chunk.Chunk chunk = mc.theWorld
-                .getChunkFromChunkCoords(0, 0);
-        int clientChunks = -1;
-        try {
-            java.lang.reflect.Field providerField = mc.theWorld.getClass()
-                    .getField("chunkProvider");
-            providerField.setAccessible(true);
-            Object provider = providerField.get(mc.theWorld);
-            java.lang.reflect.Field mappingField = provider.getClass()
-                    .getDeclaredField("chunkMapping");
-            mappingField.setAccessible(true);
-            clientChunks = ((net.minecraft.util.LongHashMap) mappingField
-                    .get(provider)).getNumHashElements();
-        } catch (ReflectiveOperationException e) {
-            System.out.println("[Oldium] chunk count probe failed: " + e);
-        }
-        System.out.println("[Oldium] entity chain: loaded_chunks=" + clientChunks
-                + " chunk00=" + chunk.getClass().getSimpleName()
-                + " stand_chunk_level=" + chunk.getEntityLists()[STAND_YI >> 4]
-                        .size()
-                + " stand_registered=" + chunk.getEntityLists()[STAND_YI >> 4]
-                        .contains(standInstance));
-        IntegratedServer server = mc.getIntegratedServer();
-        if (server != null && server.worldServers.length > 0) {
-            WorldServer serverWorld = server.worldServers[0];
-            Entity player = serverWorld.playerEntities.isEmpty()
-                    ? null : (Entity) serverWorld.playerEntities.get(0);
-            int tracked = 0;
-            boolean trackedStand = false;
-            try {
-                java.lang.reflect.Field entriesField = serverWorld
-                        .getEntityTracker().getClass()
-                        .getDeclaredField("trackedEntities");
-                entriesField.setAccessible(true);
-                java.util.Set<?> entries = (java.util.Set<?>) entriesField
-                        .get(serverWorld.getEntityTracker());
-                for (Object entry : entries) {
-                    tracked++;
-                    if (((net.minecraft.entity.EntityTrackerEntry) entry).trackedEntity
-                            instanceof EntityArmorStand) {
-                        trackedStand = true;
-                    }
-                }
-            } catch (ReflectiveOperationException e) {
-                System.out.println("[Oldium] tracker probe failed: " + e);
-            }
-            System.out.println("[Oldium] server chain: player_pos="
-                    + (player == null ? "none"
-                            : player.posX + "," + player.posY + "," + player.posZ)
-                    + " tracked_entries=" + tracked
-                    + " stand_tracked=" + trackedStand);
-        }
         if (!found) {
             return;
         }
-        // The render loop walks the per-render-chunk entity lists for chunks
-        // in the visible set, so both links must be present.
         net.minecraft.util.ClassInheritanceMultiMap<Entity>[] lists =
-                chunk.getEntityLists();
-        System.out.println("[Oldium] entity chain: chunk_y0_entities="
-                + lists[0].size()
-                + " chunk_y0_has_stand=" + lists[0].contains(standInstance));
-        try {
-            java.lang.reflect.Field infos = mc.renderGlobal.getClass()
-                    .getDeclaredField("renderInfos");
-            infos.setAccessible(true);
-            List<?> renderInfos = (List<?>) infos.get(mc.renderGlobal);
-            int matching = 0;
-            for (Object info : renderInfos) {
-                RenderChunk renderChunk = renderChunkOf(info);
-                if (renderChunk != null
-                        && renderChunk.getPosition().getX() >> 4 == 0
-                        && renderChunk.getPosition().getZ() >> 4 == 2
-                        && renderChunk.getPosition().getY() == 0) {
-                    matching++;
-                }
+                mc.theWorld.getChunkFromChunkCoords(BENCH_CHUNK_X,
+                        BENCH_CHUNK_Z).getEntityLists();
+        boolean inList = false;
+        for (Entity entity : lists[STAND_YI >> 4]) {
+            if (entity == standInstance) {
+                inList = true;
+                break;
             }
-            System.out.println("[Oldium] entity chain: render_infos=" + renderInfos.size()
-                    + " ground_chunk_in_view=" + (matching > 0));
-        } catch (ReflectiveOperationException e) {
-            System.out.println("[Oldium] render infos probe failed: " + e);
         }
-    }
-
-
-    private RenderChunk renderChunkOf(Object renderInfo) {
-        try {
-            for (java.lang.reflect.Field field : renderInfo.getClass()
-                    .getDeclaredFields()) {
-                if (RenderChunk.class.isAssignableFrom(field.getType())) {
-                    field.setAccessible(true);
-                    return (RenderChunk) field.get(renderInfo);
-                }
-            }
-        } catch (ReflectiveOperationException ignored) {
-        }
-        return null;
+        System.out.println("[Oldium] entity chain: stand_in_render_chunk_list="
+                + inList + " stand_y=" + standInstance.posY);
     }
 
     private EntityArmorStand standInstance;
-
-    // Dumps the two render-side tile entity lists (per-chunk compiled lists
-    // and the global rebuild set) so a scenario failure can be attributed to
-    // the world state or to the chunk rebuild pipeline.
-    private void logRenderLists() {
-        TileEntity chest = mc.theWorld.getTileEntity(chestAnchor);
-        try {
-            java.lang.reflect.Field viewFrustumField = mc.renderGlobal.getClass()
-                    .getDeclaredField("viewFrustum");
-            viewFrustumField.setAccessible(true);
-            Object viewFrustum = viewFrustumField.get(mc.renderGlobal);
-            java.lang.reflect.Field chunksField = viewFrustum.getClass()
-                    .getDeclaredField("renderChunks");
-            chunksField.setAccessible(true);
-            Object[] renderChunks = (Object[]) chunksField.get(viewFrustum);
-            int chunkX = chestAnchor.getX() >> 4;
-            int chunkZ = chestAnchor.getZ() >> 4;
-            for (Object renderChunkObject : renderChunks) {
-                RenderChunk renderChunk = (RenderChunk) renderChunkObject;
-                BlockPos position = renderChunk.getPosition();
-                if ((position.getX() >> 4) != chunkX
-                        || (position.getZ() >> 4) != chunkZ) {
-                    continue;
-                }
-                List<TileEntity> compiled = renderChunk.getCompiledChunk()
-                        .getTileEntities();
-                System.out.println("[Oldium] render chunk " + position
-                        + ": compiled_tile_entities=" + compiled.size()
-                        + " contains_chest=" + compiled.contains(chest)
-                        + " needs_update=" + renderChunk.isNeedsUpdate());
-            }
-        } catch (ReflectiveOperationException e) {
-            System.out.println("[Oldium] render list probe failed: " + e);
-        }
-        try {
-            java.lang.reflect.Field setField = mc.renderGlobal.getClass()
-                    .getDeclaredField("setTileEntities");
-            setField.setAccessible(true);
-            Object set = setField.get(mc.renderGlobal);
-            System.out.println("[Oldium] global render tile entity set size="
-                    + ((java.util.Set<?>) set).size());
-        } catch (ReflectiveOperationException e) {
-            System.out.println("[Oldium] global set probe failed: " + e);
-        }
-    }
 
     private boolean measureComplete() {
         if (frameNanos.size() >= measureFrames) {
